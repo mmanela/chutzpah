@@ -6,8 +6,11 @@ module.exports.runner = async (onInitialized, onPageLoaded, isFrameworkLoaded, o
     const chutzpahCommon = require('../chutzpahFunctions.js');
     const chutzpahFunctions = chutzpahCommon.getCommonFunctions(process.exit, updateEventTime);
 
+    // puppeteer's 30s defaults for launching Chrome and loading the page are too short on a busy machine.
+    const browserTimeout = 120000;
+
     var testFrameworkLoaded = false,
-        attemptingToSetupTestFramework = false,
+        setupChain = Promise.resolve(),
         testFile = null,
         testMode = null,
         timeOut = null,
@@ -54,10 +57,14 @@ module.exports.runner = async (onInitialized, onPageLoaded, isFrameworkLoaded, o
         startTime = new Date().getTime();
     }
 
-    async function trySetupTestFramework(evaluate) {
+    // Callers queue behind any attempt in flight, so the test run can't start before the framework is set up.
+    function trySetupTestFramework(evaluate) {
         debugLog("trySetupTestFramework");
-        if (!testFrameworkLoaded && !attemptingToSetupTestFramework) {
-            attemptingToSetupTestFramework = true;
+        setupChain = setupChain.then(async () => {
+            if (testFrameworkLoaded) {
+                return;
+            }
+
             debugLog("checking isFrameworkLoaded ");
             var loaded = await evaluate(isFrameworkLoaded);
             if (loaded && (typeof loaded !== "string" || loaded === "true")) {
@@ -65,10 +72,9 @@ module.exports.runner = async (onInitialized, onPageLoaded, isFrameworkLoaded, o
                 debugLog("calling onFrameworkLoaded");
                 await evaluate(onFrameworkLoaded);
             }
+        }).catch((error) => debugLog("trySetupTestFramework failed: " + error));
 
-            attemptingToSetupTestFramework = false;
-        }
-
+        return setupChain;
     }
 
     async function wait(delay) {
@@ -264,10 +270,11 @@ module.exports.runner = async (onInitialized, onPageLoaded, isFrameworkLoaded, o
 
         // If isRunningElevated, we need to turn off sandbox since it does not work with admin users
         browser = await puppeteer.launch({
-                headless: true, args: launchBrowserArges, executablePath: chromeExecutable
+                headless: true, args: launchBrowserArges, executablePath: chromeExecutable, timeout: browserTimeout
             });
 
         const page = await browser.newPage();
+        page.setDefaultNavigationTimeout(browserTimeout);
 
         try {
             await page.setBypassCSP(true);
@@ -327,7 +334,7 @@ module.exports.runner = async (onInitialized, onPageLoaded, isFrameworkLoaded, o
         debugLog("Just about done: " + finalResult);
 
     } catch (err) {
-        chutzpahFunctions.rawLog("!!_!! Error: " + err);
+        chutzpahFunctions.onError("Chutzpah runner failed: " + err, err && err.stack);
 
 
         debugLog("Closing client");
